@@ -163,7 +163,7 @@ class MainActivity : Activity() {
         body.addView(label("Browse Mojang's official Java release catalog.", 13, MUTED), params(5, 14))
         body.addCard {
             addView(label("CATALOG", 10, GREEN, true))
-            addView(statusText(label(if (versions.isEmpty()) "Loading version manifest…" else "${versions.size} versions · Mojang manifest", 13, MUTED)), params(8))
+            addView(statusView(label(if (versions.isEmpty()) "Loading version manifest…" else "${versions.size} versions · Mojang manifest", 13, MUTED)), params(8))
             addView(action(if (snapshots) "Snapshots · ON" else "Snapshots · OFF", false) {
                 snapshots = !snapshots; render(); loadVersions()
             }, params(10))
@@ -466,7 +466,7 @@ class MainActivity : Activity() {
         val panel = card().apply(content)
         addView(panel, params(top, 0))
     }
-    private fun statusText(view: TextView): TextView { statusText = view; return view }
+    private fun statusView(view: TextView): TextView { statusText = view; return view }
     private fun action(title: String, primary: Boolean, click: () -> Unit) = Button(this).apply {
         text = title; isAllCaps = false; textSize = 13f; minHeight = dp(42); minimumHeight = dp(42)
         setTextColor(if (primary) BG else WHITE)
