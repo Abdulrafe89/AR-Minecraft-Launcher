@@ -26,6 +26,8 @@ import com.abdulrafe89.launcher.auth.MinecraftServicesAuth
 import com.abdulrafe89.launcher.auth.SecureTokenStore
 import com.abdulrafe89.launcher.versions.MinecraftVersion
 import com.abdulrafe89.launcher.versions.MinecraftVersionCatalog
+import com.abdulrafe89.launcher.runtime.AndroidJreInstaller
+import android.os.Build
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -36,6 +38,9 @@ class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     private val ui = Handler(Looper.getMainLooper())
     private val catalog = MinecraftVersionCatalog()
+    private val jreInstaller by lazy { AndroidJreInstaller(File(filesDir, "runtimes"), Build.VERSION.SDK_INT, Build.SUPPORTED_ABIS.toList()) }
+    private var runtimeBusy = false
+    private var runtimeProgress = ""
     private val prefs by lazy { getSharedPreferences("launcher-ui", MODE_PRIVATE) }
     private var page = Page.HOME
     private var versions: List<MinecraftVersion> = emptyList()
@@ -128,17 +133,20 @@ class MainActivity : Activity() {
         body.addCard(12) {
             addView(label("LAUNCH STATUS", 10, GREEN, true))
             addView(label("Engine setup required", 19, WHITE, true), params(10))
-            addView(label("A compatible Android JVM and Minecraft graphics bridge are not integrated yet. The selected build is not playable; this launcher will never report a false launch.", 13, MUTED), params(6))
-            val play = action("PLAY  ·  NOT READY", true) { }
+            val jreReady = jreInstaller.isInstalled()
+            addView(label(if (jreReady) "Android OpenJDK 21 installed · game renderer still required" else "Android OpenJDK runtime not installed", 13, if (jreReady) GREEN else MUTED), params(6))
+            if (!jreReady) addView(action(if (runtimeBusy) "Installing Java 21… $runtimeProgress" else "Install Android Java 21 runtime", false) { installRuntime() }, params(12))
+            addView(label("The Android Java runtime is only one part. A compatible LWJGL/graphics/input bridge is still required before Minecraft can run.", 12, MUTED), params(8))
+            val play = action("PLAY  ·  ENGINE INCOMPLETE", true) { }
             play.isEnabled = false
             play.alpha = 0.55f
             addView(play, params(14))
-            addView(label("Required next: Android ARM64 JRE · game library mapping · GL/LWJGL bridge", 11, MUTED), params(8))
+            addView(label(if (runtimeBusy) runtimeProgress else "Required next: authenticated game install · Android LWJGL/GL/input bridge", 11, MUTED), params(8))
         }
         body.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(metric("ACCOUNT", tokenStore.accountName() ?: "Not connected"), LinearLayout.LayoutParams(0, -2, 1f))
-            addView(metric("JAVA RUNTIME", "Not installed"), LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
+            addView(metric("JAVA RUNTIME", if (jreInstaller.isInstalled()) "OpenJDK 21 ready" else "Not installed"), LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
         }, params(12))
         body.addCard(12) {
             addView(label("QUICK ACCESS", 10, GREEN, true))
@@ -357,6 +365,42 @@ class MainActivity : Activity() {
                 prefs.edit().putBoolean("touch-controls", !prefs.getBoolean("touch-controls", true)).apply(); render()
             }, params(10))
             addView(label("Display and touch settings are stored, ready for a future game surface.", 11, MUTED), params(8))
+        }
+    }
+
+
+    private fun installRuntime() {
+        if (runtimeBusy) return
+        if (Build.VERSION.SDK_INT < AndroidJreInstaller.MIN_ANDROID_API) {
+            toast("OpenJDK 21 Android runtime needs Android 10 or newer")
+            return
+        }
+        runtimeBusy = true
+        runtimeProgress = "Preparing verified Java runtime…"
+        render()
+        worker.execute {
+            try {
+                jreInstaller.install(onProgress = { progress ->
+                    val percent = if (progress.totalBytes > 0) progress.receivedBytes * 100 / progress.totalBytes else 0
+                    ui.post {
+                        runtimeProgress = if (progress.totalBytes > 0) "Downloading OpenJDK… $percent%" else "Downloading OpenJDK… ${progress.receivedBytes / 1024} KB"
+                        if (page == Page.HOME) render()
+                    }
+                })
+                ui.post {
+                    runtimeBusy = false
+                    runtimeProgress = "OpenJDK 21 installed and validated. Graphics bridge still required."
+                    toast("Android OpenJDK 21 installed")
+                    render()
+                }
+            } catch (error: Exception) {
+                ui.post {
+                    runtimeBusy = false
+                    runtimeProgress = "Runtime install failed: ${error.message ?: "download/extraction error"}"
+                    toast(runtimeProgress)
+                    render()
+                }
+            }
         }
     }
 

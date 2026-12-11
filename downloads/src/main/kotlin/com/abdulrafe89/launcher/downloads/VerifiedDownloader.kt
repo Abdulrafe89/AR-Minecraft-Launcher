@@ -6,7 +6,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 
-/** Downloads to a temporary file, verifies SHA-1, then atomically replaces the destination. */
+/** Downloads to a temporary file, verifies its digest, then atomically replaces the destination. */
 class VerifiedDownloader {
     fun download(
         url: String,
@@ -14,8 +14,26 @@ class VerifiedDownloader {
         destination: File,
         onProgress: (Long, Long) -> Unit = { _, _ -> },
         isCancelled: () -> Boolean = { false },
+    ) = downloadVerified(url, expectedSha1, "SHA-1", Regex("[0-9a-fA-F]{40}"), destination, onProgress, isCancelled)
+
+    fun downloadSha256(
+        url: String,
+        expectedSha256: String,
+        destination: File,
+        onProgress: (Long, Long) -> Unit = { _, _ -> },
+        isCancelled: () -> Boolean = { false },
+    ) = downloadVerified(url, expectedSha256, "SHA-256", Regex("[0-9a-fA-F]{64}"), destination, onProgress, isCancelled)
+
+    private fun downloadVerified(
+        url: String,
+        expectedDigest: String,
+        algorithm: String,
+        format: Regex,
+        destination: File,
+        onProgress: (Long, Long) -> Unit,
+        isCancelled: () -> Boolean,
     ) {
-        require(expectedSha1.matches(Regex("[0-9a-fA-F]{40}"))) { "Expected SHA-1 is invalid" }
+        require(format.matches(expectedDigest)) { "Expected $algorithm digest is invalid" }
         destination.parentFile?.mkdirs()
         val temporary = File(destination.parentFile, destination.name + ".part")
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -27,7 +45,7 @@ class VerifiedDownloader {
             connection.connect()
             check(connection.responseCode in 200..299) { "Download failed with HTTP ${connection.responseCode}" }
             val total = connection.contentLengthLong
-            val digest = MessageDigest.getInstance("SHA-1")
+            val digest = MessageDigest.getInstance(algorithm)
             var received = 0L
             connection.inputStream.use { input ->
                 FileOutputStream(temporary).use { output ->
@@ -45,7 +63,7 @@ class VerifiedDownloader {
                 }
             }
             val actual = digest.digest().joinToString("") { "%02x".format(it) }
-            check(actual.equals(expectedSha1, ignoreCase = true)) { "SHA-1 mismatch for downloaded file" }
+            check(actual.equals(expectedDigest, ignoreCase = true)) { "$algorithm mismatch for downloaded file" }
             check(temporary.renameTo(destination)) { "Could not move verified download into place" }
         } catch (error: Throwable) {
             temporary.delete()
