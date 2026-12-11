@@ -125,7 +125,7 @@ class MinecraftFilesInstaller(
         val workerPool = Executors.newFixedThreadPool(PARALLEL_DOWNLOADS)
         val pending: CompletionService<String> = ExecutorCompletionService(workerPool)
         val futures = jobs.map { job ->
-            pending.submit<String> {
+            pending.submit {
                 check(!stopped.get() && !externallyCancelled()) { "Installation cancelled" }
                 if (!isVerified(job.destination, job.sha1)) {
                     downloader.download(job.url, job.sha1, job.destination, isCancelled = { stopped.get() || externallyCancelled() })
