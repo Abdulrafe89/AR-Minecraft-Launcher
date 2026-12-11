@@ -1,6 +1,7 @@
 package com.abdulrafe89.arminecraftlauncher
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
@@ -10,11 +11,14 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import com.abdulrafe89.launcher.auth.MicrosoftDeviceFlow
@@ -22,172 +26,432 @@ import com.abdulrafe89.launcher.auth.MinecraftServicesAuth
 import com.abdulrafe89.launcher.auth.SecureTokenStore
 import com.abdulrafe89.launcher.versions.MinecraftVersion
 import com.abdulrafe89.launcher.versions.MinecraftVersionCatalog
+import java.io.File
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
+    private enum class Page(val label: String, val glyph: String) {
+        HOME("Home", "⌂"), VERSIONS("Versions", "▦"), LIBRARY("Library", "▤"), SETTINGS("Settings", "⚙"), ACCOUNT("Account", "●")
+    }
     private val worker = Executors.newSingleThreadExecutor()
     private val ui = Handler(Looper.getMainLooper())
     private val catalog = MinecraftVersionCatalog()
+    private val prefs by lazy { getSharedPreferences("launcher-ui", MODE_PRIVATE) }
+    private var page = Page.HOME
     private var versions: List<MinecraftVersion> = emptyList()
     private var selected: MinecraftVersion? = null
     private var snapshots = false
-    private lateinit var versionText: TextView
+    private var libraryKind = "mods"
     private lateinit var statusText: TextView
-    private lateinit var accountText: TextView
     private lateinit var tokenStore: SecureTokenStore
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Color.rgb(8, 14, 10)
-        window.navigationBarColor = Color.rgb(8, 14, 10)
+        window.statusBarColor = BG
+        window.navigationBarColor = BG
+        window.decorView.systemUiVisibility = 0
         tokenStore = SecureTokenStore(this)
-        setContentView(screen())
-        tokenStore.accountName()?.let { accountText.text = "Signed in · $it" }
+        selected = prefs.getString("selected-version", null)?.let { MinecraftVersion(it, "release", "", "") }
+        render()
         loadVersions()
     }
 
-    private fun screen(): View {
-        val page = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(22), dp(20), dp(18))
-            setBackgroundColor(Color.rgb(8, 14, 10))
+    private fun render() {
+        val shell = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(BG)
         }
-        val scroll = ScrollView(this)
-        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        shell.addView(topBar(), LinearLayout.LayoutParams(-1, dp(64)))
+        val scroll = ScrollView(this).apply { clipToPadding = false; isFillViewport = false }
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(24))
+        }
         scroll.addView(body)
-        page.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        body.addView(text("AR MINECRAFT LAUNCHER", 12, GREEN, true))
-        body.addView(text("A launcher of\nour own.", 32, WHITE, true), params(12))
-        body.addView(text("An original Android project for Minecraft Java Edition.", 15, MUTED), params(8, 20))
-        body.addView(card().apply {
-            addView(text("VERSION LIBRARY", 11, GREEN, true))
-            versionText = text("Loading Mojang metadata…", 19, WHITE, true)
-            addView(versionText, params(12))
-            statusText = text("Reading the official Java Edition version catalog.", 13, MUTED)
-            addView(statusText, params(6))
-            addView(button("Choose version") { chooseVersion() }, params(14))
-            addView(button("Snapshots: off") { view ->
-                snapshots = !snapshots
-                (view as Button).text = "Snapshots: ${if (snapshots) "on" else "off"}"
-                loadVersions()
-            }, params(8))
-        }, params(bottom = 14))
-        body.addView(card().apply {
-            addView(text("ACCOUNT", 11, GREEN, true))
-            accountText = text("Not signed in", 18, WHITE, true)
-            addView(accountText, params(12))
-            addView(text("Microsoft device sign-in runs in your browser. Your password is never entered in this app.", 13, MUTED), params(6))
-            addView(button("Sign in with Microsoft") { beginSignIn() }, params(14))
-            addView(button("Sign out") { tokenStore.clear(); accountText.text = "Not signed in" }, params(8))
-        }, params(bottom = 14))
-        body.addView(card().apply {
-            addView(text("GAME RUNTIME", 11, GREEN, true))
-            addView(text("Launch engine not ready", 18, WHITE, true), params(12))
-            addView(text("A compatible Android Java runtime and graphics engine still need to be developed. Play remains unavailable until they are validated.", 13, MUTED), params(6))
-            val play = button("Play · unavailable") { }
+        shell.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        shell.addView(bottomBar(), LinearLayout.LayoutParams(-1, dp(68)))
+        setContentView(shell)
+        when (page) {
+            Page.HOME -> home(body)
+            Page.VERSIONS -> versionsPage(body)
+            Page.LIBRARY -> libraryPage(body)
+            Page.SETTINGS -> settingsPage(body)
+            Page.ACCOUNT -> accountPage(body)
+        }
+    }
+
+    private fun topBar() = LinearLayout(this).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(20), 0, dp(20), 0)
+        setBackgroundColor(BG)
+        addView(TextView(this@MainActivity).apply {
+            text = "AR"; textSize = 20f; gravity = Gravity.CENTER
+            setTextColor(BG); typeface = Typeface.DEFAULT_BOLD
+            background = round(GREEN, GREEN, 12)
+        }, LinearLayout.LayoutParams(dp(42), dp(42)))
+        val title = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, 0, 0)
+            addView(label("AR MINECRAFT", 11, GREEN, true))
+            addView(label("Launcher", 17, WHITE, true))
+        }
+        addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+        addView(label(if (tokenStore.accountName() == null) "GUEST" else "ONLINE", 10, MUTED, true))
+    }
+
+    private fun bottomBar() = LinearLayout(this).apply {
+        gravity = Gravity.CENTER
+        setPadding(dp(6), dp(5), dp(6), dp(5))
+        background = round(PANEL, PANEL_STROKE, 18)
+        Page.entries.forEach { target ->
+            val active = target == page
+            val item = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+                isClickable = true; isFocusable = true
+                addView(label(target.glyph, 19, if (active) GREEN else MUTED, true).apply { gravity = Gravity.CENTER })
+                addView(label(target.label, 10, if (active) GREEN else MUTED, active).apply { gravity = Gravity.CENTER })
+                setOnClickListener { page = target; render() }
+            }
+            addView(item, LinearLayout.LayoutParams(0, -1, 1f))
+        }
+    }
+
+    private fun home(body: LinearLayout) {
+        body.addView(label("YOUR JAVA WORLDS,", 27, WHITE, true))
+        body.addView(label("ready when the engine is.", 22, GREEN, true), params(0, 8))
+        body.addView(label("Standalone Android launcher · ARM64", 13, MUTED), params(0, 18))
+        body.addCard {
+            addView(label("SELECTED VERSION", 10, GREEN, true))
+            addView(label(selected?.id ?: "Choose a release", 24, WHITE, true), params(10))
+            addView(label(selected?.let { "${it.type.uppercase()} · Mojang metadata verified" } ?: "Select and verify from the official version manifest", 12, MUTED), params(5))
+            addView(action("Manage versions", false) { page = Page.VERSIONS; render() }, params(14))
+        }
+        body.addCard(12) {
+            addView(label("LAUNCH STATUS", 10, GREEN, true))
+            addView(label("Engine setup required", 19, WHITE, true), params(10))
+            addView(label("A compatible Android JVM and Minecraft graphics bridge are not integrated yet. The selected build is not playable; this launcher will never report a false launch.", 13, MUTED), params(6))
+            val play = action("PLAY  ·  NOT READY", true) { }
             play.isEnabled = false
+            play.alpha = 0.55f
             addView(play, params(14))
-        })
-        body.addView(text("No game files are bundled. Minecraft ownership is required before downloading game assets.", 12, MUTED), params(18))
-        return page
+            addView(label("Required next: Android ARM64 JRE · game library mapping · GL/LWJGL bridge", 11, MUTED), params(8))
+        }
+        body.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(metric("ACCOUNT", tokenStore.accountName() ?: "Not connected"), LinearLayout.LayoutParams(0, -2, 1f))
+            addView(metric("JAVA RUNTIME", "Not installed"), LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
+        }, params(12))
+        body.addCard(12) {
+            addView(label("QUICK ACCESS", 10, GREEN, true))
+            addView(label("Your launcher setup", 18, WHITE, true), params(8))
+            addView(action("Account & ownership", false) { page = Page.ACCOUNT; render() }, params(12))
+            addView(action("Mods & files", false) { page = Page.LIBRARY; render() }, params(8))
+            addView(action("Launcher settings", false) { page = Page.SETTINGS; render() }, params(8))
+        }
+        body.addView(label("Only official Minecraft metadata is queried. Game files are downloaded only by a future authenticated installer; none are included here.", 11, MUTED), params(12))
+    }
+
+    private fun versionsPage(body: LinearLayout) {
+        body.addView(label("Version library", 26, WHITE, true))
+        body.addView(label("Browse Mojang's official Java release catalog.", 13, MUTED), params(5, 14))
+        body.addCard {
+            addView(label("CATALOG", 10, GREEN, true))
+            addView(statusText(label(if (versions.isEmpty()) "Loading version manifest…" else "${versions.size} versions · Mojang manifest", 13, MUTED)), params(8))
+            addView(action(if (snapshots) "Snapshots · ON" else "Snapshots · OFF", false) {
+                snapshots = !snapshots; render(); loadVersions()
+            }, params(10))
+            addView(action("Refresh official catalog", false) { loadVersions() }, params(8))
+        }
+        body.addView(label("RECENT RELEASES", 10, GREEN, true), params(18, 8))
+        val list = versions.filter { snapshots || it.type == "release" }.take(80)
+        if (list.isEmpty()) {
+            body.addCard { addView(label("Waiting for version metadata…", 14, MUTED)) }
+        } else list.forEach { version ->
+            body.addView(LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(15), dp(12), dp(12), dp(12))
+                background = round(PANEL, if (version.id == selected?.id) GREEN else PANEL_STROKE, 16)
+                val copy = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(label(version.id, 16, WHITE, true))
+                    addView(label(version.type.uppercase(), 10, MUTED, true), params(3))
+                }
+                addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(action(if (version.id == selected?.id) "Selected" else "Select", false) {
+                    verifyAndSelect(version)
+                }, LinearLayout.LayoutParams(dp(92), dp(42)))
+            }, params(0, 8))
+        }
+    }
+
+    private fun verifyAndSelect(version: MinecraftVersion) {
+        toast("Checking official metadata for ${version.id}…")
+        worker.execute {
+            runCatching { catalog.verifyMetadata(version) }
+                .onSuccess {
+                    ui.post {
+                        selected = version
+                        prefs.edit().putString("selected-version", version.id).apply()
+                        toast("${version.id} metadata verified")
+                        render()
+                    }
+                }
+                .onFailure { e -> ui.post { toast("Verification failed: ${e.message ?: "network error"}") } }
+        }
     }
 
     private fun loadVersions() {
-        statusText.text = "Fetching official metadata…"
+        if (::statusText.isInitialized) statusText.text = "Fetching Mojang metadata…"
         worker.execute {
-            try {
-                val result = catalog.list(snapshots)
-                ui.post {
-                    versions = result
-                    selected = selected ?: result.firstOrNull { it.type == "release" }
-                    versionText.text = selected?.let { "${it.id} · ${it.type}" } ?: "No versions found"
-                    statusText.text = "${result.size} versions listed from Mojang metadata."
+            runCatching { catalog.list(snapshots) }
+                .onSuccess { result ->
+                    ui.post {
+                        versions = result
+                        if (selected == null || selected?.url.isNullOrBlank()) {
+                            selected = result.firstOrNull { it.id == prefs.getString("selected-version", null) }
+                                ?: result.firstOrNull { it.type == "release" }
+                        }
+                        selected?.let { prefs.edit().putString("selected-version", it.id).apply() }
+                        if (::statusText.isInitialized) statusText.text = "${result.size} versions loaded · Mojang manifest"
+                        render()
+                    }
                 }
-            } catch (e: Exception) {
-                ui.post { statusText.text = "Could not load versions: ${e.message ?: "network error"}" }
-            }
+                .onFailure { e -> ui.post {
+                    if (::statusText.isInitialized) statusText.text = "Catalog unavailable · ${e.message ?: "network error"}"
+                    else toast("Mojang catalog unavailable: ${e.message}")
+                } }
         }
     }
 
-    private fun chooseVersion() {
-        val choices = versions.take(120)
-        if (choices.isEmpty()) { toast("Version list is still loading"); return }
-        AlertDialog.Builder(this).setTitle("Minecraft version")
-            .setItems(choices.map { "${it.id} · ${it.type}" }.toTypedArray()) { _, which ->
-                val candidate = choices[which]
-                worker.execute {
-                    try {
-                        catalog.verifyMetadata(candidate)
-                        ui.post {
-                            selected = candidate
-                            versionText.text = "${candidate.id} · ${candidate.type}"
-                            statusText.text = "Official version metadata downloaded and SHA-1 verified."
-                        }
-                    } catch (e: Exception) { ui.post { toast("Verification failed: ${e.message}") } }
+    private fun libraryPage(body: LinearLayout) {
+        body.addView(label("Your library", 26, WHITE, true))
+        body.addView(label("Manage files in this app's private Minecraft folders.", 13, MUTED), params(5, 14))
+        val kinds = listOf("mods", "resourcepacks", "shaderpacks", "screenshots", "saves")
+        body.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            kinds.take(3).forEach { kind -> addView(action(kind, libraryKind == kind) { libraryKind = kind; render() }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { rightMargin = dp(5) }) }
+        })
+        body.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            kinds.drop(3).forEach { kind -> addView(action(kind, libraryKind == kind) { libraryKind = kind; render() }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { rightMargin = dp(5) }) }
+        }, params(6, 12))
+        val directory = libraryDir(libraryKind)
+        val files = directory.listFiles()?.filter { it.isFile }?.sortedBy { it.name }.orEmpty()
+        body.addCard {
+            addView(label(libraryKind.uppercase(), 10, GREEN, true))
+            addView(label("${files.size} file${if (files.size == 1) "" else "s"}", 21, WHITE, true), params(8))
+            addView(label(directory.absolutePath, 10, MUTED), params(4))
+            addView(action("Import from device", true) { pickFile() }, params(12))
+        }
+        if (files.isEmpty()) body.addView(label("Nothing here yet. Import a local file to add it to this library.", 13, MUTED), params(14))
+        files.forEach { file ->
+            body.addView(LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(10), dp(8), dp(10))
+                background = round(PANEL, PANEL_STROKE, 14)
+                val info = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(label(file.name, 13, WHITE, true))
+                    addView(label("${file.length() / 1024} KB · ${if (file.name.endsWith(".disabled")) "disabled" else "enabled/local"}", 10, MUTED), params(3))
                 }
-            }.setNegativeButton("Cancel", null).show()
+                addView(info, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(action("Remove", false) { file.delete(); render() }, LinearLayout.LayoutParams(dp(82), dp(40)))
+            }, params(0, 7))
+        }
+        body.addView(label("Local files are not installed into a game yet because the Android Java/graphics engine is still being built.", 11, MUTED), params(12))
     }
 
+    private fun pickFile() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/java-archive", "application/zip", "application/x-zip-compressed", "application/octet-stream"))
+        }
+        startActivityForResult(intent, PICK_FILE)
+    }
+
+    @Deprecated("Activity result is kept compatible with the platform-only app")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != PICK_FILE || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        worker.execute {
+            runCatching { importLocalFile(uri) }
+                .onSuccess { file -> ui.post { toast("Imported ${file.name}"); render() } }
+                .onFailure { e -> ui.post { toast("Import failed: ${e.message}") } }
+        }
+    }
+
+    private fun importLocalFile(uri: Uri): File {
+        val name = contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        } ?: "import-${System.currentTimeMillis()}"
+        require(name.matches(Regex("[A-Za-z0-9._ ()-]{1,160}"))) { "Unsupported file name" }
+        val lower = name.lowercase()
+        when (libraryKind) {
+            "mods" -> require(lower.endsWith(".jar") || lower.endsWith(".jar.disabled")) { "Mods must be JAR files" }
+            "resourcepacks", "shaderpacks" -> require(lower.endsWith(".zip") || lower.endsWith(".zip.disabled")) { "Packs must be ZIP files" }
+        }
+        val dest = File(libraryDir(libraryKind), name)
+        contentResolver.openInputStream(uri).use { input ->
+            requireNotNull(input) { "Selected file could not be opened" }.use { source ->
+                dest.outputStream().use { output -> source.copyTo(output) }
+            }
+        }
+        return dest
+    }
+
+    private fun settingsPage(body: LinearLayout) {
+        body.addView(label("Settings", 26, WHITE, true))
+        body.addView(label("Saved launcher preferences and device limits.", 13, MUTED), params(5, 14))
+        val memory = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+        val info = ActivityManager.MemoryInfo().also(memory::getMemoryInfo)
+        val maxRamMb = ((info.totalMem / (1024 * 1024) * 0.60).toInt()).coerceAtMost(6144).coerceAtLeast(768)
+        val selectedRam = prefs.getInt("ram-mb", 2048).coerceAtMost(maxRamMb).coerceAtLeast(512)
+        body.addCard {
+            addView(label("PERFORMANCE PROFILE", 10, GREEN, true))
+            addView(label(prefs.getString("profile", "BALANCED") ?: "BALANCED", 20, WHITE, true), params(8))
+            listOf("LOW", "BALANCED", "HIGH").forEach { preset ->
+                addView(action(preset, prefs.getString("profile", "BALANCED") == preset) {
+                    prefs.edit().putString("profile", preset).apply()
+                    when (preset) {
+                        "LOW" -> { prefs.edit().putInt("chunks", 4).putInt("ram-mb", minOf(2048, maxRamMb)).apply() }
+                        "BALANCED" -> { prefs.edit().putInt("chunks", 6).putInt("ram-mb", minOf(2560, maxRamMb)).apply() }
+                        else -> Unit
+                    }
+                    render()
+                }, params(8))
+            }
+            addView(label("LOW: 4 chunks · up to 2 GB. BALANCED: 6 chunks · memory capped by this device. HIGH: manual allocation.", 11, MUTED), params(8))
+        }
+        body.addCard(12) {
+            addView(label("MEMORY ALLOCATION", 10, GREEN, true))
+            val ramLabel = label("${selectedRam} MB · device cap ${maxRamMb} MB", 15, WHITE, true)
+            addView(ramLabel, params(8))
+            val seek = SeekBar(this@MainActivity).apply {
+                max = ((maxRamMb - 512) / 256).coerceAtLeast(1)
+                progress = ((selectedRam - 512) / 256).coerceIn(0, max)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
+                        val mb = 512 + progress * 256
+                        ramLabel.text = "$mb MB · device cap ${maxRamMb} MB"
+                        if (fromUser) prefs.edit().putInt("ram-mb", mb).putString("profile", "HIGH").apply()
+                    }
+                    override fun onStartTrackingTouch(bar: SeekBar?) = Unit
+                    override fun onStopTrackingTouch(bar: SeekBar?) = Unit
+                })
+                progressTintList = android.content.res.ColorStateList.valueOf(GREEN)
+                thumbTintList = android.content.res.ColorStateList.valueOf(GREEN)
+            }
+            addView(seek, params(6))
+            addView(label("This is a saved launch preference; no game JVM is installed yet.", 11, MUTED))
+        }
+        body.addCard(12) {
+            addView(label("DISPLAY & CONTROLS", 10, GREEN, true))
+            addView(label("Resolution scale", 14, WHITE, true), params(10))
+            val scales = listOf("50%", "75%", "100%")
+            addView(LinearLayout(this@MainActivity).apply {
+                scales.forEach { scale -> addView(action(scale, prefs.getString("resolution", "75%") == scale) {
+                    prefs.edit().putString("resolution", scale).apply(); render()
+                }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { rightMargin = dp(5) }) }
+            }, params(6))
+            addView(action("Touch controls: ${if (prefs.getBoolean("touch-controls", true)) "ON" else "OFF"}", false) {
+                prefs.edit().putBoolean("touch-controls", !prefs.getBoolean("touch-controls", true)).apply(); render()
+            }, params(10))
+            addView(label("Display and touch settings are stored, ready for a future game surface.", 11, MUTED), params(8))
+        }
+    }
+
+    private fun accountPage(body: LinearLayout) {
+        body.addView(label("Account", 26, WHITE, true))
+        body.addView(label("Microsoft device authorization · no password form", 13, MUTED), params(5, 14))
+        body.addCard {
+            val account = tokenStore.accountName()
+            addView(label(if (account == null) "NOT CONNECTED" else "MINECRAFT JAVA ACCOUNT", 10, GREEN, true))
+            addView(label(account ?: "Connect your Microsoft account", 20, WHITE, true), params(9))
+            addView(label("OAuth device flow opens Microsoft's own sign-in page. The app never asks for your password.", 12, MUTED), params(6))
+            addView(action("Sign in with Microsoft", true) { beginSignIn() }, params(12))
+            addView(action("Sign out", false) { tokenStore.clear(); render() }, params(8))
+        }
+        body.addCard(12) {
+            addView(label("OWNERSHIP CHECK", 10, GREEN, true))
+            addView(label(if (tokenStore.accountName() == null) "Not checked" else "Java Edition profile verified", 17, WHITE, true), params(8))
+            addView(label("A valid Microsoft, Xbox Live, XSTS and Minecraft Services session plus Java Edition entitlement is required before a future install/launch.", 12, MUTED), params(5))
+        }
+        body.addView(label("OAuth needs an app-registered public client ID in local.properties. Authentication has not been live-verified in this build.", 11, MUTED), params(12))
+    }
 
     private fun beginSignIn() {
         val clientId = BuildConfig.MICROSOFT_CLIENT_ID.trim()
         if (clientId.isEmpty()) {
-            AlertDialog.Builder(this)
-                .setTitle("Microsoft app registration required")
-                .setMessage("Add MICROSOFT_CLIENT_ID to untracked local.properties after configuring your own public-client device-code and Xbox Live app registration.")
+            AlertDialog.Builder(this).setTitle("Microsoft registration required")
+                .setMessage("Configure your public-client device-code app registration, then set MICROSOFT_CLIENT_ID in local.properties.")
                 .setPositiveButton("OK", null).show()
             return
         }
-        accountText.text = "Waiting for Microsoft…"
+        toast("Requesting a Microsoft sign-in code…")
         worker.execute {
             try {
                 val flow = MicrosoftDeviceFlow(clientId)
                 val device = flow.requestCode()
                 ui.post {
-                    AlertDialog.Builder(this)
-                        .setTitle("Approve sign-in with Microsoft")
-                        .setMessage("Enter this code on Microsoft's page:\n\n${device.userCode}\n\nIt expires in about ${device.expiresIn / 60} minutes.")
-                        .setPositiveButton("Open Microsoft") { _, _ -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(device.verificationUri))) }
-                        .setNegativeButton("Continue", null).show()
+                    AlertDialog.Builder(this).setTitle("Sign in with Microsoft")
+                        .setMessage("On Microsoft's sign-in page, enter:\n\n${device.userCode}\n\nExpires in about ${device.expiresIn / 60} minutes.")
+                        .setPositiveButton("Open sign-in") { _, _ -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(device.verificationUri))) }
+                        .setNegativeButton("Already opened", null).show()
                 }
                 val tokens = flow.poll(device)
                 val account = MinecraftServicesAuth().signIn(tokens.accessToken)
                 tokenStore.save(tokens, account)
-                ui.post { accountText.text = "${account.username} · Java Edition owned" }
-            } catch (error: Exception) {
-                ui.post {
-                    accountText.text = "Not signed in"
-                    Toast.makeText(this, error.message ?: "Sign-in failed", Toast.LENGTH_LONG).show()
-                }
+                ui.post { toast("Signed in · ${account.username}"); render() }
+            } catch (e: Exception) {
+                ui.post { toast(e.message ?: "Sign-in failed") }
             }
         }
     }
 
-    private fun card() = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(18), dp(18), dp(18))
-        background = rounded(Color.rgb(18, 29, 21), Color.rgb(41, 59, 45), 20)
+    private fun libraryDir(kind: String): File = File(filesDir, "minecraft/$kind").apply { mkdirs() }
+    private fun metric(title: String, value: String) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; setPadding(dp(13), dp(14), dp(13), dp(14))
+        background = round(PANEL, PANEL_STROKE, 16)
+        addView(label(title, 9, GREEN, true)); addView(label(value, 12, WHITE, true), params(6))
     }
-    private fun text(value: String, size: Int, color: Int, bold: Boolean = false) = TextView(this).apply {
+    private fun card(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; setPadding(dp(17), dp(17), dp(17), dp(17))
+        background = round(PANEL, PANEL_STROKE, 20)
+    }
+    private fun LinearLayout.addCard(top: Int = 0, content: LinearLayout.() -> Unit) {
+        val panel = card().apply(content)
+        addView(panel, params(top, 0))
+    }
+    private fun statusText(view: TextView): TextView { statusText = view; return view }
+    private fun action(title: String, primary: Boolean, click: () -> Unit) = Button(this).apply {
+        text = title; isAllCaps = false; textSize = 13f; minHeight = dp(42); minimumHeight = dp(42)
+        setTextColor(if (primary) BG else WHITE)
+        background = round(if (primary) GREEN else PANEL_ALT, if (primary) GREEN else PANEL_STROKE, 13)
+        setPadding(dp(10), 0, dp(10), 0); setOnClickListener { click() }
+    }
+    private fun label(value: String, size: Int, color: Int, bold: Boolean = false) = TextView(this).apply {
         text = value; textSize = size.toFloat(); setTextColor(color)
-        if (bold) setTypeface(typeface, Typeface.BOLD)
+        if (bold) typeface = Typeface.create("sans-serif", Typeface.BOLD)
         setLineSpacing(dp(2).toFloat(), 1f)
     }
-    private fun button(value: String, click: (View) -> Unit) = Button(this).apply {
-        text = value; isAllCaps = false; textSize = 14f; setTextColor(WHITE); minimumHeight = dp(48)
-        background = rounded(Color.rgb(27, 44, 31), Color.rgb(66, 101, 74), 14)
-        setOnClickListener(click)
-    }
-    private fun rounded(fill: Int, stroke: Int, radius: Int) = GradientDrawable().apply {
+    private fun round(fill: Int, stroke: Int, radius: Int) = GradientDrawable().apply {
         setColor(fill); setCornerRadius(dp(radius).toFloat()); setStroke(dp(1), stroke)
     }
     private fun params(top: Int = 0, bottom: Int = 0) = LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
         topMargin = dp(top); bottomMargin = dp(bottom)
     }
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+    private fun toast(value: String) = Toast.makeText(this, value, Toast.LENGTH_LONG).show()
     override fun onDestroy() { worker.shutdownNow(); super.onDestroy() }
+
     companion object {
+        private const val PICK_FILE = 41
+        private val BG = Color.rgb(8, 14, 10)
+        private val PANEL = Color.rgb(17, 27, 20)
+        private val PANEL_ALT = Color.rgb(25, 40, 30)
+        private val PANEL_STROKE = Color.rgb(43, 61, 47)
         private val GREEN = Color.rgb(112, 224, 139)
         private val WHITE = Color.rgb(239, 246, 240)
-        private val MUTED = Color.rgb(162, 179, 166)
+        private val MUTED = Color.rgb(157, 177, 162)
     }
 }
