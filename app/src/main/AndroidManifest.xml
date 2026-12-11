@@ -1,12 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-feature android:glEsVersion="0x00020000" android:required="false" />
     <application
         android:allowBackup="false"
         android:label="AR Minecraft Launcher"
         android:icon="@drawable/ic_launcher_ar"
         android:theme="@style/AppTheme"
         android:usesCleartextTraffic="false">
+        <activity android:name=".GraphicsProbeActivity" android:screenOrientation="landscape" android:exported="false" />
         <activity
             android:name=".MainActivity"
             android:exported="true">

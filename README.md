@@ -12,6 +12,7 @@ This is an original standalone Android project written in Kotlin. It does not us
 - On-demand, SHA-256-pinned Android ARM64 OpenJDK 21 installer with safe archive extraction
 - JNI bootstrap for running a Java main class in that Android OpenJDK runtime
 - Multi-screen dark dashboard with version catalog, account, settings, and SAF-based local library import
+- Device GPU/EGL/OpenGL ES capability check using an Android graphics surface (diagnostic only; not a Minecraft frame renderer)
 - Local offline player profiles with validated names, deterministic offline UUIDs, profile selection/deletion, and a separate Microsoft account mode
 - Authenticated vanilla version download of official client/library/assets with per-file SHA-1 verification
 - Microsoft device-code OAuth, Xbox/XSTS exchange, Minecraft ownership/profile verification, and Android Keystore AES-GCM token storage (requires the maintainer's registered public client ID; live authentication is not yet verified)

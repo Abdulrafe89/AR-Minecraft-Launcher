@@ -447,6 +447,15 @@ class MainActivity : Activity() {
             }, params(10))
             addView(label("Display and touch settings are stored, ready for a future game surface.", 11, MUTED), params(8))
         }
+        body.addCard(12) {
+            addView(label("GRAPHICS ENGINE", 10, GREEN, true))
+            addView(label("Android GPU surface check", 16, WHITE, true), params(8))
+            addView(label("Creates a real EGL / OpenGL ES context and reports GPU capabilities. This is a device test, not Minecraft gameplay.", 12, MUTED), params(5))
+            addView(action("Run GPU / EGL check", false) {
+                startActivity(Intent(this@MainActivity, GraphicsProbeActivity::class.java))
+            }, params(12))
+            addView(label("Minecraft rendering remains blocked until the game-side LWJGL / GLFW Android bridge is connected.", 11, MUTED), params(7))
+        }
     }
 
 
@@ -487,14 +496,14 @@ class MainActivity : Activity() {
 
     private fun accountPage(body: LinearLayout) {
         body.addView(label("Accounts", 26, WHITE, true))
-        body.addView(label("Create local profiles for offline play, or sign in with Microsoft for ownership-verified access.", 13, MUTED), params(5, 14))
+        body.addView(label("Create local offline profiles, or sign in with Microsoft for ownership-verified access.", 13, MUTED), params(5, 14))
 
         val selectedLocal = localAccounts.selected()
         body.addCard {
             addView(label("LOCAL / OFFLINE PROFILES", 10, GREEN, true))
             addView(label(selectedLocal?.username ?: "No local profile selected", 20, WHITE, true), params(9))
             addView(label(selectedLocal?.let { "Offline UUID · ${it.uuid}" } ?: "Create a username profile. No password or network account is needed.", 11, MUTED), params(5))
-            addView(label("Offline profiles work for local single-player identity. They do not authenticate ownership or grant access to online-mode servers.", 12, MUTED), params(8))
+            addView(label("Offline profiles provide a local player identity once game launching is available. They do not authenticate ownership or grant access to online-mode servers.", 12, MUTED), params(8))
             if (selectedLocal != null) addView(action(if (prefs.getString("account-mode", "auto") == "local") "Using local profile" else "Use local profile", true) {
                 prefs.edit().putString("account-mode", "local").apply(); render()
             }, params(12))

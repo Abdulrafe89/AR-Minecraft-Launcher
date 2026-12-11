@@ -38,4 +38,5 @@ dependencies {
     implementation(project(":downloads"))
     implementation(project(":auth"))
     implementation(project(":runtime"))
+    implementation(project(":renderer"))
 }

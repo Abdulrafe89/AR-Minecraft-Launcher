@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "AR-Minecraft-Launcher"
-include(":app", ":launcher-core", ":version-manager", ":downloads", ":auth", ":runtime")
+include(":app", ":launcher-core", ":version-manager", ":downloads", ":auth", ":runtime", ":renderer")
