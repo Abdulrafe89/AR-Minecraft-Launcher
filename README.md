@@ -1,6 +1,6 @@
 # AR Minecraft Launcher
 
-This is a new standalone Android project written in Kotlin. It has its own source tree and does not use another launcher's implementation, app, runtime, assets, or build files.
+This is an original standalone Android project written in Kotlin. It does not use PojavLauncher source or engine code. The optional ARM64 Java runtime is downloaded on demand from the separately licensed OpenJDK Android build documented in THIRD_PARTY_NOTICES.md.
 
 ## What works in this milestone
 
@@ -12,11 +12,13 @@ This is a new standalone Android project written in Kotlin. It has its own sourc
 - On-demand, SHA-256-pinned Android ARM64 OpenJDK 21 installer with safe archive extraction
 - JNI bootstrap for running a Java main class in that Android OpenJDK runtime
 - Multi-screen dark dashboard with version catalog, account, settings, and SAF-based local library import
+- Local offline player profiles with validated names, deterministic offline UUIDs, profile selection/deletion, and a separate Microsoft account mode
+- Authenticated vanilla version download of official client/library/assets with per-file SHA-1 verification
 - Microsoft device-code OAuth, Xbox/XSTS exchange, Minecraft ownership/profile verification, and Android Keystore AES-GCM token storage (requires the maintainer's registered public client ID; live authentication is not yet verified)
 
 ## Still in development
 
-The app now installs and validates an Android ARM64 OpenJDK 21 image on request and builds its own JNI VM bootstrap. The Minecraft install pipeline, Android-compatible LWJGL/graphics/input bridge, and end-to-end game launch are still incomplete; Play stays disabled until those pieces are implemented and verified on a device. No game files ship in the APK.
+The app installs and validates an Android ARM64 OpenJDK 21 image on request, downloads verified vanilla game files after ownership sign-in, and builds its own JNI VM bootstrap. An Android-compatible LWJGL/graphics/input bridge and end-to-end game launch are still incomplete; Play stays disabled until those pieces are implemented and verified on a device. Local profiles represent offline identities only; they cannot authenticate online-mode servers or prove ownership. No game files ship in the APK.
 
 Microsoft sign-in requires an app-owned public client registration. No client ID or secret is included in source.
 

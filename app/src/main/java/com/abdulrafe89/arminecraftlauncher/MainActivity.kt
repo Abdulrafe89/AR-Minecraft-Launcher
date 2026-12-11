@@ -15,17 +15,19 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
-import android.widget.FrameLayout
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import android.text.InputType
 import com.abdulrafe89.launcher.auth.MicrosoftDeviceFlow
 import com.abdulrafe89.launcher.auth.MinecraftServicesAuth
 import com.abdulrafe89.launcher.auth.SecureTokenStore
 import com.abdulrafe89.launcher.versions.MinecraftVersion
 import com.abdulrafe89.launcher.versions.MinecraftVersionCatalog
+import com.abdulrafe89.launcher.versions.MinecraftFilesInstaller
 import com.abdulrafe89.launcher.runtime.AndroidJreInstaller
 import android.os.Build
 import java.io.File
@@ -41,6 +43,8 @@ class MainActivity : Activity() {
     private val jreInstaller by lazy { AndroidJreInstaller(File(filesDir, "runtimes"), Build.VERSION.SDK_INT, Build.SUPPORTED_ABIS.toList()) }
     private var runtimeBusy = false
     private var runtimeProgress = ""
+    private var gameInstallBusy = false
+    private var gameInstallProgress = ""
     private val prefs by lazy { getSharedPreferences("launcher-ui", MODE_PRIVATE) }
     private var page = Page.HOME
     private var versions: List<MinecraftVersion> = emptyList()
@@ -49,6 +53,7 @@ class MainActivity : Activity() {
     private var libraryKind = "mods"
     private lateinit var statusText: TextView
     private lateinit var tokenStore: SecureTokenStore
+    private val localAccounts by lazy { LocalAccountStore(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -100,7 +105,7 @@ class MainActivity : Activity() {
             addView(label("Launcher", 17, WHITE, true))
         }
         addView(title, LinearLayout.LayoutParams(0, -2, 1f))
-        addView(label(if (tokenStore.accountName() == null) "GUEST" else "ONLINE", 10, MUTED, true))
+        addView(label(when (activeAccountKind()) { "local" -> "OFFLINE"; "microsoft" -> "ONLINE"; else -> "GUEST" }, 10, MUTED, true))
     }
 
     private fun bottomBar() = LinearLayout(this).apply {
@@ -145,7 +150,7 @@ class MainActivity : Activity() {
         }
         body.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            addView(metric("ACCOUNT", tokenStore.accountName() ?: "Not connected"), LinearLayout.LayoutParams(0, -2, 1f))
+            addView(metric("ACTIVE ACCOUNT", activeAccountName() ?: "Not connected"), LinearLayout.LayoutParams(0, -2, 1f))
             addView(metric("JAVA RUNTIME", if (jreInstaller.isInstalled()) "OpenJDK 21 ready" else "Not installed"), LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
         }, params(12))
         body.addCard(12) {
@@ -155,7 +160,7 @@ class MainActivity : Activity() {
             addView(action("Mods & files", false) { page = Page.LIBRARY; render() }, params(8))
             addView(action("Launcher settings", false) { page = Page.SETTINGS; render() }, params(8))
         }
-        body.addView(label("Only official Minecraft metadata is queried. Game files are downloaded only by a future authenticated installer; none are included here.", 11, MUTED), params(12))
+        body.addView(label("Only official Minecraft metadata is queried. Licensed game files are downloaded only after Microsoft ownership verification; none are included here.", 11, MUTED), params(12))
     }
 
     private fun versionsPage(body: LinearLayout) {
@@ -168,6 +173,16 @@ class MainActivity : Activity() {
                 snapshots = !snapshots; render(); loadVersions()
             }, params(10))
             addView(action("Refresh official catalog", false) { loadVersions() }, params(8))
+            if (selected != null) {
+                val installed = prefs.getStringSet("installed-versions", emptySet())?.contains(selected!!.id) == true
+                addView(action(when {
+                    gameInstallBusy -> "Installing…"
+                    installed -> "Install again · ${selected!!.id}"
+                    else -> "Install selected · ${selected!!.id}"
+                }, true) { confirmGameInstall() }, params(12))
+                if (gameInstallProgress.isNotBlank()) addView(label(gameInstallProgress, 11, MUTED), params(7))
+                addView(label("Requires a Microsoft account whose Java Edition entitlement was verified above. Downloads official version files/assets into app-private storage.", 11, MUTED), params(7))
+            }
         }
         body.addView(label("RECENT RELEASES", 10, GREEN, true), params(18, 8))
         val list = versions.filter { snapshots || it.type == "release" }.take(80)
@@ -230,6 +245,61 @@ class MainActivity : Activity() {
         }
     }
 
+
+    private fun confirmGameInstall() {
+        if (gameInstallBusy) return
+        val version = selected ?: run { toast("Select a Minecraft version first"); return }
+        if (tokenStore.accountName() == null) {
+            toast("Sign in and verify Java Edition ownership before installing game files")
+            page = Page.ACCOUNT; render(); return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Install ${version.id}?")
+            .setMessage("This downloads the official Minecraft client, libraries and asset files to this app. It may use hundreds of megabytes of storage and network data. No game files are bundled with the launcher.")
+            .setPositiveButton("Download and verify") { _, _ -> installGameFiles(version) }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun installGameFiles(version: MinecraftVersion) {
+        gameInstallBusy = true
+        gameInstallProgress = "Preparing official downloads…"
+        render()
+        worker.execute {
+            try {
+                val installed = MinecraftFilesInstaller().install(
+                    version,
+                    File(filesDir, "minecraft"),
+                    onProgress = { progress ->
+                        if (progress.completedFiles == progress.totalFiles || progress.completedFiles % 32 == 0) {
+                            ui.post {
+                                gameInstallProgress = "${progress.completedFiles}/${progress.totalFiles} files · ${progress.currentFile}"
+                                if (page == Page.VERSIONS) render()
+                            }
+                        }
+                    },
+                )
+                ui.post {
+                    gameInstallBusy = false
+                    val saved = (prefs.getStringSet("installed-versions", emptySet()) ?: emptySet()).toMutableSet()
+                    saved += installed.id
+                    prefs.edit().putStringSet("installed-versions", saved).apply()
+                    gameInstallProgress = if (installed.hasDesktopNativeLibraries) {
+                        "${installed.id} files verified. Android-native LWJGL/graphics libraries are still required to launch."
+                    } else "${installed.id} files verified. Android renderer bridge is still required to launch."
+                    toast("${installed.id} game files installed and hash-verified")
+                    render()
+                }
+            } catch (error: Exception) {
+                ui.post {
+                    gameInstallBusy = false
+                    gameInstallProgress = "Install failed: ${error.message ?: "download error"}"
+                    toast(gameInstallProgress)
+                    render()
+                }
+            }
+        }
+    }
+
     private fun libraryPage(body: LinearLayout) {
         body.addView(label("Your library", 26, WHITE, true))
         body.addView(label("Manage files in this app's private Minecraft folders.", 13, MUTED), params(5, 14))
@@ -265,7 +335,7 @@ class MainActivity : Activity() {
                 addView(action("Remove", false) { file.delete(); render() }, LinearLayout.LayoutParams(dp(82), dp(40)))
             }, params(0, 7))
         }
-        body.addView(label("Local files are not installed into a game yet because the Android Java/graphics engine is still being built.", 11, MUTED), params(12))
+        body.addView(label("Local files are organized here; mod loading is unavailable until the Android game/graphics engine is complete.", 11, MUTED), params(12))
     }
 
     private fun pickFile() {
@@ -299,9 +369,20 @@ class MainActivity : Activity() {
             "resourcepacks", "shaderpacks" -> require(lower.endsWith(".zip") || lower.endsWith(".zip.disabled")) { "Packs must be ZIP files" }
         }
         val dest = File(libraryDir(libraryKind), name)
+        require(!dest.exists()) { "A file with this name is already imported" }
         contentResolver.openInputStream(uri).use { input ->
             requireNotNull(input) { "Selected file could not be opened" }.use { source ->
-                dest.outputStream().use { output -> source.copyTo(output) }
+                dest.outputStream().use { output ->
+                    val buffer = ByteArray(32 * 1024)
+                    var copied = 0L
+                    while (true) {
+                        val count = source.read(buffer)
+                        if (count < 0) break
+                        copied += count
+                        require(copied <= MAX_IMPORT_BYTES) { "File is larger than the 256 MB import limit" }
+                        output.write(buffer, 0, count)
+                    }
+                }
             }
         }
         return dest
@@ -405,22 +486,105 @@ class MainActivity : Activity() {
     }
 
     private fun accountPage(body: LinearLayout) {
-        body.addView(label("Account", 26, WHITE, true))
-        body.addView(label("Microsoft device authorization · no password form", 13, MUTED), params(5, 14))
+        body.addView(label("Accounts", 26, WHITE, true))
+        body.addView(label("Create local profiles for offline play, or sign in with Microsoft for ownership-verified access.", 13, MUTED), params(5, 14))
+
+        val selectedLocal = localAccounts.selected()
         body.addCard {
-            val account = tokenStore.accountName()
-            addView(label(if (account == null) "NOT CONNECTED" else "MINECRAFT JAVA ACCOUNT", 10, GREEN, true))
-            addView(label(account ?: "Connect your Microsoft account", 20, WHITE, true), params(9))
-            addView(label("OAuth device flow opens Microsoft's own sign-in page. The app never asks for your password.", 12, MUTED), params(6))
-            addView(action("Sign in with Microsoft", true) { beginSignIn() }, params(12))
-            addView(action("Sign out", false) { tokenStore.clear(); render() }, params(8))
+            addView(label("LOCAL / OFFLINE PROFILES", 10, GREEN, true))
+            addView(label(selectedLocal?.username ?: "No local profile selected", 20, WHITE, true), params(9))
+            addView(label(selectedLocal?.let { "Offline UUID · ${it.uuid}" } ?: "Create a username profile. No password or network account is needed.", 11, MUTED), params(5))
+            addView(label("Offline profiles work for local single-player identity. They do not authenticate ownership or grant access to online-mode servers.", 12, MUTED), params(8))
+            if (selectedLocal != null) addView(action(if (prefs.getString("account-mode", "auto") == "local") "Using local profile" else "Use local profile", true) {
+                prefs.edit().putString("account-mode", "local").apply(); render()
+            }, params(12))
+            addView(action("＋  Create local profile", false) { showCreateLocalProfile() }, params(8))
         }
-        body.addCard(12) {
-            addView(label("OWNERSHIP CHECK", 10, GREEN, true))
-            addView(label(if (tokenStore.accountName() == null) "Not checked" else "Java Edition profile verified", 17, WHITE, true), params(8))
-            addView(label("A valid Microsoft, Xbox Live, XSTS and Minecraft Services session plus Java Edition entitlement is required before a future install/launch.", 12, MUTED), params(5))
+        localAccounts.profiles().forEach { profile ->
+            body.addView(LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(10), dp(8), dp(10))
+                background = round(PANEL, PANEL_STROKE, 14)
+                val info = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(label(profile.username, 14, WHITE, true))
+                    addView(label("Offline UUID · ${profile.uuid.take(8)}…", 10, MUTED), params(3))
+                }
+                addView(info, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(action("Select", false) { localAccounts.select(profile); prefs.edit().putString("account-mode", "local").apply(); render() }, LinearLayout.LayoutParams(dp(82), dp(40)))
+                addView(action("Delete", false) {
+                    AlertDialog.Builder(this@MainActivity).setTitle("Delete ${profile.username}?")
+                        .setMessage("This removes the local profile entry. It does not delete worlds or saves.")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Delete") { _, _ -> localAccounts.delete(profile); render() }.show()
+                }, LinearLayout.LayoutParams(dp(76), dp(40)).apply { leftMargin = dp(5) })
+            }, params(8))
         }
-        body.addView(label("OAuth needs an app-registered public client ID in local.properties. Authentication has not been live-verified in this build.", 11, MUTED), params(12))
+
+        body.addCard(14) {
+            val microsoftName = tokenStore.accountName()
+            addView(label("MICROSOFT ACCOUNT", 10, GREEN, true))
+            addView(label(microsoftName ?: "Not connected", 18, WHITE, true), params(9))
+            addView(label("Microsoft device authorization opens Microsoft's own page. Passwords are never entered in the launcher.", 12, MUTED), params(6))
+            if (microsoftName != null) {
+                addView(label("Java Edition ownership was checked at sign-in.", 11, GREEN), params(6))
+                addView(action(if (prefs.getString("account-mode", "auto") == "microsoft") "Using Microsoft account" else "Use Microsoft account", true) {
+                    prefs.edit().putString("account-mode", "microsoft").apply(); render()
+                }, params(12))
+                addView(action("Sign out of Microsoft", false) {
+                    tokenStore.clear()
+                    if (prefs.getString("account-mode", "auto") == "microsoft") {
+                        prefs.edit().putString("account-mode", if (localAccounts.selected() != null) "local" else "auto").apply()
+                    }
+                    render()
+                }, params(8))
+            } else {
+                addView(action("Sign in with Microsoft", true) { beginSignIn() }, params(12))
+            }
+        }
+        body.addView(label("Microsoft ownership is required to install licensed game assets. Local profiles are not a substitute for a purchased account.", 11, MUTED), params(12))
+    }
+
+    private fun showCreateLocalProfile() {
+        val nameInput = EditText(this).apply {
+            hint = "Player name (3–16 characters)"
+            inputType = InputType.TYPE_CLASS_TEXT
+            isSingleLine = true
+            setTextColor(WHITE)
+            setHintTextColor(MUTED)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Create local profile")
+            .setMessage("Choose an offline player name. This profile does not sign in to Microsoft.")
+            .setView(nameInput)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Create", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                runCatching { localAccounts.create(nameInput.text.toString()) }
+                    .onSuccess {
+                        prefs.edit().putString("account-mode", "local").apply()
+                        dialog.dismiss()
+                        toast("Local profile ${it.username} created")
+                        render()
+                    }
+                    .onFailure { nameInput.error = it.message ?: "Could not create profile" }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun activeAccountName(): String? = when (prefs.getString("account-mode", "auto")) {
+        "local" -> localAccounts.selected()?.username
+        "microsoft" -> tokenStore.accountName()
+        else -> localAccounts.selected()?.username ?: tokenStore.accountName()
+    }
+
+    private fun activeAccountKind(): String? = when (prefs.getString("account-mode", "auto")) {
+        "local" -> if (localAccounts.selected() != null) "local" else null
+        "microsoft" -> if (tokenStore.accountName() != null) "microsoft" else null
+        else -> if (localAccounts.selected() != null) "local" else if (tokenStore.accountName() != null) "microsoft" else null
     }
 
     private fun beginSignIn() {
@@ -445,6 +609,7 @@ class MainActivity : Activity() {
                 val tokens = flow.poll(device)
                 val account = MinecraftServicesAuth().signIn(tokens.accessToken)
                 tokenStore.save(tokens, account)
+                prefs.edit().putString("account-mode", "microsoft").apply()
                 ui.post { toast("Signed in · ${account.username}"); render() }
             } catch (e: Exception) {
                 ui.post { toast(e.message ?: "Sign-in failed") }
@@ -490,6 +655,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val PICK_FILE = 41
+        private const val MAX_IMPORT_BYTES = 256L * 1024 * 1024
         private val BG = Color.rgb(8, 14, 10)
         private val PANEL = Color.rgb(17, 27, 20)
         private val PANEL_ALT = Color.rgb(25, 40, 30)
